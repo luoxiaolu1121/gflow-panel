@@ -1,0 +1,17 @@
+{
+  "name": "gflow-panel",
+  "displayName": "Google Flow Accounts Panel",
+  "version": "1.1.0",
+  "description": "Side-pane MCP App panel and multi-account failover bundle for Google Flow (gflow-cli): view credits, switch default profiles, unlock stale locks, renew sessions, and add accounts visually.",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/luoxiaolu1121/gflow-panel",
+  "author": {
+    "name": "luoxiaolu1121",
+    "url": "https://github.com/luoxiaolu1121"
+  },
+  "suggestedPrompts": [
+    "Open the Google Flow accounts panel",
+    "Refresh credit balances for all Flow profiles",
+    "Switch to the Flow profile with the highest credits"
+  ]
+}

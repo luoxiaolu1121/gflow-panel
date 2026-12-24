@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "panel": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/server.mjs"],
+      "env": {
+        "GFLOW_PANEL_DATA_DIR": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}
