@@ -13,6 +13,13 @@ interface ActiveTask {
   updatedAt: string | null;
 }
 
+interface ImageWindow {
+  pool: string;
+  images: number;
+  firstUse: string | null;
+  resetsAt: string;
+}
+
 interface AccountItem {
   name: string;
   email: string;
@@ -25,6 +32,8 @@ interface AccountItem {
   lastError: string | null;
   lastErrorCode?: string | null;
   imageCount24h: number;
+  imageWindows?: ImageWindow[];
+  monthlyResetDay?: number | null;
   activeTask?: ActiveTask | null;
   browserRunning?: boolean;
   lockState?: 'busy' | 'locked' | 'auth_error' | 'ok';
@@ -116,6 +125,21 @@ const I18N = {
     renewedOnlyNotice: (p: string) => `Renewed session for ${p}.`,
     loggedInRefreshedNotice: (p: string, c: number) => `Signed in ${p}: ${c.toLocaleString('en-US')} credits.`,
     loggedInOnlyNotice: (p: string) => `Signed in ${p}.`,
+    resetCountdown: (rem: string, at: string) => `resets in ${rem} (${at})`,
+    resetDue: 'Resetting now',
+    resetPoolImages: (pool: string, n: number) => `${pool} · ${n} img`,
+    monthlyResetChip: (day: number, daysLeft: number, mmdd: string) =>
+      daysLeft === 0
+        ? `Credit reset: day ${day} (today)`
+        : `Credit reset: ${mmdd} (in ${daysLeft}d)`,
+    setResetDay: 'Set reset day',
+    resetDayLabel: 'Monthly reset day (1–31):',
+    save: 'Save',
+    clear: 'Clear',
+    resetDayMenu: 'Reset Day',
+    invalidResetDay: 'Enter a day between 1 and 31.',
+    resetDaySavedNotice: (p: string, d: number) => `Saved monthly reset day for ${p}: day ${d}.`,
+    resetDayClearedNotice: (p: string) => `Cleared monthly reset day for ${p}.`,
     langToggle: '中文',
   },
   zh: {
@@ -188,19 +212,35 @@ const I18N = {
     renewedOnlyNotice: (p: string) => `${p} 会话续期完成`,
     loggedInRefreshedNotice: (p: string, c: number) => `${p} 登录成功并已读取积分：${c.toLocaleString('en-US')}`,
     loggedInOnlyNotice: (p: string) => `${p} 登录成功`,
+    resetCountdown: (rem: string, at: string) => `${rem}后重置 (${at})`,
+    resetDue: '即将重置',
+    resetPoolImages: (pool: string, n: number) => `${pool} · ${n} 张`,
+    monthlyResetChip: (day: number, daysLeft: number, mmdd: string) =>
+      daysLeft === 0
+        ? `月度重置：每月 ${day} 日（今日）`
+        : `月度重置：${mmdd}（${daysLeft} 天后）`,
+    setResetDay: '设月度重置日',
+    resetDayLabel: '每月重置日 (1–31)：',
+    save: '保存',
+    clear: '清除',
+    resetDayMenu: '月度重置日',
+    invalidResetDay: '请输入 1 到 31 之间的整数日期。',
+    resetDaySavedNotice: (p: string, d: number) => `已设置 ${p} 的月度重置日：每月 ${d} 日`,
+    resetDayClearedNotice: (p: string) => `已清除 ${p} 的月度重置日`,
     langToggle: 'EN',
   },
 } as const;
 
 const SEGMENT_COLORS = ['var(--seg-0)', 'var(--seg-1)', 'var(--seg-2)', 'var(--seg-3)', 'var(--seg-4)'];
 const POLL_INTERVAL_MS = 8000;
+const COUNTDOWN_TICK_MS = 60000;
 
 function detectInitialLang(hostLocale?: string): Lang {
   const candidate = (hostLocale || navigator.language || '').toLowerCase();
   return candidate.startsWith('zh') ? 'zh' : 'en';
 }
 
-const app = new App({ name: 'gflow-panel', version: '1.1.0' }, {});
+const app = new App({ name: 'gflow-panel', version: '1.2.0' }, {});
 
 let lang: Lang = detectInitialLang();
 let state: PanelState | null = null;
@@ -214,7 +254,10 @@ let showAddBar = false;
 let addProfileName = '';
 let expandedToolsProfile: string | null = null;
 let confirmForceUnlockProfile: string | null = null;
+let editingResetDayProfile: string | null = null;
+let editingResetDayValue = '';
 let pollTimer: number | null = null;
+let countdownTimer: number | null = null;
 
 function t() {
   return I18N[lang];
@@ -233,6 +276,47 @@ function formatTime(iso: string | null): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const mi = String(d.getMinutes()).padStart(2, '0');
   return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function formatCountdown(iso: string): string | null {
+  const targetMs = Date.parse(iso);
+  if (Number.isNaN(targetMs)) return null;
+  const diffMs = targetMs - Date.now();
+  if (diffMs <= 0) return null;
+  const totalMins = Math.floor(diffMs / 60000);
+  if (totalMins < 1) return lang === 'zh' ? '不到 1 分钟' : '<1m';
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (lang === 'zh') {
+    if (hours > 0 && mins > 0) return `${hours}小时${mins}分`;
+    if (hours > 0) return `${hours}小时`;
+    return `${mins}分`;
+  }
+  if (hours > 0 && mins > 0) return `${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${mins}m`;
+}
+
+function computeNextMonthlyReset(day: number): { daysLeft: number; mmdd: string } {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysInMonth = (y: number, m: number) => new Date(y, m + 1, 0).getDate();
+
+  let year = today.getFullYear();
+  let month = today.getMonth();
+  let candidate = new Date(year, month, Math.min(day, daysInMonth(year, month)));
+  if (candidate.getTime() < today.getTime()) {
+    month += 1;
+    if (month > 11) {
+      month = 0;
+      year += 1;
+    }
+    candidate = new Date(year, month, Math.min(day, daysInMonth(year, month)));
+  }
+  const daysLeft = Math.round((candidate.getTime() - today.getTime()) / 86400000);
+  const mm = String(candidate.getMonth() + 1).padStart(2, '0');
+  const dd = String(candidate.getDate()).padStart(2, '0');
+  return { daysLeft, mmdd: `${mm}-${dd}` };
 }
 
 function localizeNotice(s: PanelState): string | null {
@@ -259,6 +343,10 @@ function localizeNotice(s: PanelState): string | null {
       return dict.loggedInRefreshedNotice(String(m.profile || ''), Number(m.credits || 0));
     case 'logged_in_only':
       return dict.loggedInOnlyNotice(String(m.profile || ''));
+    case 'reset_day_saved':
+      return dict.resetDaySavedNotice(String(m.profile || ''), Number(m.day || 1));
+    case 'reset_day_cleared':
+      return dict.resetDayClearedNotice(String(m.profile || ''));
     case 'refreshed_all_summary': {
       const okCount = Number(m.okCount || 0);
       const totalCount = Number(m.totalCount || 0);
@@ -303,6 +391,9 @@ function localizeError(s: PanelState): string | null {
   }
   if (s.errorCode === 'no_highest_candidate' && lang === 'zh') {
     return '没有可用的已登录且含积分记录的账号，请先点击「刷新全部」。';
+  }
+  if (s.errorCode === 'invalid_reset_day' && lang === 'zh') {
+    return '请输入 1 到 31 之间的整数日期。';
   }
   return s.error || null;
 }
@@ -394,6 +485,18 @@ function syncBusyPoll() {
   } else if (!hasBusyAccount && pollTimer !== null) {
     window.clearInterval(pollTimer);
     pollTimer = null;
+  }
+
+  const hasWindows = Boolean(state?.accounts.some((a) => (a.imageWindows?.length || 0) > 0));
+  if (hasWindows && countdownTimer === null) {
+    countdownTimer = window.setInterval(() => {
+      if (!isAnyBusy() && state && editingResetDayProfile === null) {
+        render();
+      }
+    }, COUNTDOWN_TICK_MS);
+  } else if (!hasWindows && countdownTimer !== null) {
+    window.clearInterval(countdownTimer);
+    countdownTimer = null;
   }
 }
 
@@ -583,6 +686,28 @@ async function onLoginProfile(profile: string, fromAddBar = false) {
   } catch (err) {
     localNotice = null;
     localError = err instanceof Error ? err.message : `Sign-in failed for ${target}.`;
+  } finally {
+    busyAction = null;
+    render();
+  }
+}
+
+async function onSaveResetDay(profile: string, day: number | null) {
+  if (isAnyBusy()) return;
+  if (day !== null && (!Number.isInteger(day) || day < 1 || day > 31)) {
+    localError = t().invalidResetDay;
+    render();
+    return;
+  }
+  editingResetDayProfile = null;
+  busyAction = { type: 'reset_day', profile };
+  localError = null;
+  localNotice = null;
+  render();
+  try {
+    await callPanelTool('app_set_reset_day', { profile, day });
+  } catch (err) {
+    localError = err instanceof Error ? err.message : `Failed to update reset day for ${profile}.`;
   } finally {
     busyAction = null;
     render();
@@ -790,8 +915,45 @@ function render() {
         row.appendChild(el('div', cls, localizedAccError));
       }
 
+      if (acc.imageWindows && acc.imageWindows.length > 0) {
+        const strip = el('div', 'reset-strip');
+        for (const w of acc.imageWindows) {
+          const item = el('div', 'reset-item');
+          item.appendChild(el('span', 'reset-pool', dict.resetPoolImages(w.pool, w.images)));
+          const rem = formatCountdown(w.resetsAt);
+          const text = rem ? dict.resetCountdown(rem, formatTime(w.resetsAt)) : dict.resetDue;
+          item.appendChild(el('span', 'reset-countdown', text));
+          strip.appendChild(item);
+        }
+        row.appendChild(strip);
+      }
+
       const rowBottom = el('div', 'row-bottom');
-      rowBottom.appendChild(el('span', 'usage-note', dict.images24h(acc.imageCount24h)));
+      const metaRow = el('div', 'reset-meta-row');
+      metaRow.appendChild(el('span', 'usage-note', dict.images24h(acc.imageCount24h)));
+
+      const hasMonthlyDay = typeof acc.monthlyResetDay === 'number' && acc.monthlyResetDay >= 1 && acc.monthlyResetDay <= 31;
+      const chipLabel = hasMonthlyDay
+        ? (() => {
+            const info = computeNextMonthlyReset(acc.monthlyResetDay!);
+            return dict.monthlyResetChip(acc.monthlyResetDay!, info.daysLeft, info.mmdd);
+          })()
+        : dict.setResetDay;
+      const resetChip = el('button', hasMonthlyDay ? 'reset-chip is-set' : 'reset-chip', chipLabel);
+      resetChip.disabled = busy;
+      resetChip.addEventListener('click', () => {
+        if (editingResetDayProfile === acc.name) {
+          editingResetDayProfile = null;
+        } else {
+          editingResetDayProfile = acc.name;
+          editingResetDayValue = hasMonthlyDay ? String(acc.monthlyResetDay) : '';
+          expandedToolsProfile = null;
+          confirmForceUnlockProfile = null;
+        }
+        render();
+      });
+      metaRow.appendChild(resetChip);
+      rowBottom.appendChild(metaRow);
 
       const actions = el('div', 'row-actions');
       if (lockState === 'busy') {
@@ -849,6 +1011,16 @@ function render() {
         const drawer = el('div', 'row-tools');
         drawer.appendChild(el('span', 'row-tools-label', dict.drawerLabel));
 
+        const dResetDay = el('button', 'btn-subtle', dict.resetDayMenu);
+        dResetDay.disabled = busy;
+        dResetDay.addEventListener('click', () => {
+          editingResetDayProfile = acc.name;
+          editingResetDayValue = hasMonthlyDay ? String(acc.monthlyResetDay) : '';
+          expandedToolsProfile = null;
+          render();
+        });
+        drawer.appendChild(dResetDay);
+
         const dRenew = el('button', 'btn-subtle', dict.renew);
         dRenew.disabled = busy;
         dRenew.addEventListener('click', () => void onRenewProfile(acc.name));
@@ -876,6 +1048,52 @@ function render() {
         drawer.appendChild(dUnlock);
 
         row.appendChild(drawer);
+      }
+
+      if (editingResetDayProfile === acc.name) {
+        const editor = el('div', 'reset-editor');
+        editor.appendChild(el('span', '', dict.resetDayLabel));
+        const input = el('input', 'reset-day-input');
+        input.type = 'number';
+        input.min = '1';
+        input.max = '31';
+        input.placeholder = '1-31';
+        input.value = editingResetDayValue;
+        input.addEventListener('input', () => {
+          editingResetDayValue = input.value;
+        });
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            const parsed = Number.parseInt(editingResetDayValue.trim(), 10);
+            void onSaveResetDay(acc.name, Number.isFinite(parsed) ? parsed : NaN);
+          }
+        });
+        editor.appendChild(input);
+
+        const saveBtn = el('button', 'btn-primary', dict.save);
+        saveBtn.disabled = busy;
+        saveBtn.addEventListener('click', () => {
+          const parsed = Number.parseInt(editingResetDayValue.trim(), 10);
+          void onSaveResetDay(acc.name, Number.isFinite(parsed) ? parsed : NaN);
+        });
+        editor.appendChild(saveBtn);
+
+        if (hasMonthlyDay) {
+          const clearBtn = el('button', 'btn-subtle', dict.clear);
+          clearBtn.disabled = busy;
+          clearBtn.addEventListener('click', () => void onSaveResetDay(acc.name, null));
+          editor.appendChild(clearBtn);
+        }
+
+        const cancelBtn = el('button', 'btn-subtle', dict.cancel);
+        cancelBtn.disabled = busy;
+        cancelBtn.addEventListener('click', () => {
+          editingResetDayProfile = null;
+          render();
+        });
+        editor.appendChild(cancelBtn);
+
+        row.appendChild(editor);
       }
 
       if (confirmForceUnlockProfile === acc.name) {

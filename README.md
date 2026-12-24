@@ -15,6 +15,9 @@ Inspect all of your signed-in Google Flow profiles, monitor remaining Veo credit
 ## Features
 
 - **Instant Credit Overview (Zero Browser Launches on Open):** Reads cached balances and `gflow auth list --json` immediately when opened. Launches a browser only when you click **Refresh** or **Refresh All**.
+- **Quota & Credit Reset Tracking:**
+  - **24h Image Pool Reset (Automatic):** Reads `gflow data usage --json` (local catalog, zero browser launch) to display each account's open image model pool (e.g. *Nano Banana 2.1 & 2 Lite*, *Nano Banana 3*) with live reset countdown and timestamp.
+  - **Monthly Video Credit Reset Day (Configurable):** Because Google Flow's balance endpoint does not expose billing dates, click **Set reset day** on any profile (1–31) to track next refill date and days remaining.
 - **Visual Account Switching:** Click **Use** on any profile (or **Highest** in the header) to run `gflow auth use <profile>`, syncing both MCP and CLI immediately.
 - **Smart Lock & Task Diagnostics:**
   - **Busy (`Busy · i2v`):** Detects active `processing`/`queued` jobs in `gflow.db` instead of falsely warning about sign-in failures. Offers **Wait & Refresh** and auto-polls until completion.

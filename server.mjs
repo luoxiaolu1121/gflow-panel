@@ -173,6 +173,32 @@ async function getRecentImageCounts() {
   return counts;
 }
 
+async function getImageUsageWindows() {
+  try {
+    const { stdout } = await runGflow(['data', 'usage', '--json'], 15000);
+    const parsed = parseJsonOutput(stdout);
+    const rows = Array.isArray(parsed?.windows) ? parsed.windows : [];
+    const byProfile = {};
+    for (const row of rows) {
+      if (!row || typeof row.profile !== 'string' || typeof row.resets_at !== 'string') continue;
+      const list = byProfile[row.profile] || [];
+      list.push({
+        pool: String(row.pool || 'default'),
+        images: Number(row.images) || 0,
+        firstUse: typeof row.first_use === 'string' ? row.first_use : null,
+        resetsAt: row.resets_at,
+      });
+      byProfile[row.profile] = list;
+    }
+    for (const key of Object.keys(byProfile)) {
+      byProfile[key].sort((a, b) => Date.parse(a.resetsAt) - Date.parse(b.resetsAt));
+    }
+    return { ok: true, byProfile };
+  } catch {
+    return { ok: false, byProfile: {} };
+  }
+}
+
 async function getActiveTasks() {
   const sql =
     "SELECT task_id, profile_name, task_type, status, updated_at FROM generation_queue WHERE status IN ('processing', 'queued') ORDER BY updated_at DESC;";
@@ -280,9 +306,10 @@ async function buildPanelState(options = {}) {
     refreshing = false,
     refreshingProfile = null,
   } = options;
-  const [authList, imageCounts, activeTasks, pidMap] = await Promise.all([
+  const [authList, imageCounts, imageUsage, activeTasks, pidMap] = await Promise.all([
     getAuthProfiles(),
     getRecentImageCounts(),
+    getImageUsageWindows(),
     getActiveTasks(),
     getRunningBrowserPidMap(),
   ]);
@@ -297,6 +324,16 @@ async function buildPanelState(options = {}) {
     const browserRunning = browserPids.length > 0;
     const staleSingleton = hasStaleSingletonLock(profileDir);
     const cookiesPresent = Boolean(entry.cookies_present);
+    const imageWindows = imageUsage.byProfile[entry.name] || [];
+    const windowSum = imageWindows.reduce((sum, w) => sum + (Number(w.images) || 0), 0);
+    const imageCount24h = imageUsage.ok ? windowSum : (imageCounts[entry.name] || 0);
+    const monthlyResetDay =
+      typeof cached.monthlyResetDay === 'number' &&
+      Number.isInteger(cached.monthlyResetDay) &&
+      cached.monthlyResetDay >= 1 &&
+      cached.monthlyResetDay <= 31
+        ? cached.monthlyResetDay
+        : null;
 
     let lockState = 'ok';
     if (activeTask) {
@@ -341,7 +378,9 @@ async function buildPanelState(options = {}) {
       creditsUpdatedAt: cached.updatedAt || null,
       lastError,
       lastErrorCode,
-      imageCount24h: imageCounts[entry.name] || 0,
+      imageCount24h,
+      imageWindows,
+      monthlyResetDay,
       activeTask,
       browserRunning,
       lockState,
@@ -404,6 +443,14 @@ function summarizeStateText(state) {
     lines.push(
       `- ${acc.name}${marker}${stateTag} (${acc.email || 'unknown'}): ${creditsText} credits, ${acc.imageCount24h} images (24h)`,
     );
+    if (Array.isArray(acc.imageWindows) && acc.imageWindows.length > 0) {
+      for (const w of acc.imageWindows) {
+        lines.push(`  · ${w.pool}: ${w.images} img(s), resets at ${w.resetsAt}`);
+      }
+    }
+    if (typeof acc.monthlyResetDay === 'number') {
+      lines.push(`  · Monthly credit reset day: ${acc.monthlyResetDay}`);
+    }
   }
   if (state.notice) lines.push(state.notice);
   if (state.error) lines.push(`Error: ${state.error}`);
@@ -993,10 +1040,59 @@ async function handleSelectHighest() {
   return handleSwitchProfile(best.name);
 }
 
+async function handleSetResetDay(profile, day) {
+  const authList = await getAuthProfiles();
+  const target = authList.find((p) => p.name === profile);
+  if (!target) {
+    const state = await buildPanelState({
+      errorCode: 'profile_not_found',
+      errorMeta: { profile },
+      error: `Profile "${profile}" was not found.`,
+    });
+    return toolReply(state, true);
+  }
+
+  let normalized = null;
+  if (day !== null && day !== undefined) {
+    const n = Number(day);
+    if (!Number.isInteger(n) || n < 1 || n > 31) {
+      const state = await buildPanelState({
+        errorCode: 'invalid_reset_day',
+        errorMeta: { profile },
+        error: 'Monthly reset day must be an integer between 1 and 31.',
+      });
+      return toolReply(state, true);
+    }
+    normalized = n;
+  }
+
+  const cache = loadCache();
+  cache.profiles[profile] = {
+    ...(cache.profiles[profile] || {}),
+    monthlyResetDay: normalized,
+  };
+  saveCache(cache);
+
+  if (normalized === null) {
+    const state = await buildPanelState({
+      noticeCode: 'reset_day_cleared',
+      noticeMeta: { profile },
+      notice: `Cleared monthly reset day for ${profile}.`,
+    });
+    return toolReply(state, false);
+  }
+  const state = await buildPanelState({
+    noticeCode: 'reset_day_saved',
+    noticeMeta: { profile, day: normalized },
+    notice: `Saved monthly reset day for ${profile}: day ${normalized}.`,
+  });
+  return toolReply(state, false);
+}
+
 const server = new Server(
   {
     name: 'gflow-panel',
-    version: '1.1.0',
+    version: '1.2.0',
   },
   {
     capabilities: {
@@ -1119,6 +1215,25 @@ const TOOLS = [
     },
     _meta: APP_ONLY_META,
   },
+  {
+    name: 'app_set_reset_day',
+    title: 'Set monthly credit reset day',
+    description: 'Persist a custom monthly credit reset day (1-31) or clear it (null) for a profile.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        profile: { type: 'string', description: 'Target profile name.' },
+        day: {
+          type: ['integer', 'null'],
+          minimum: 1,
+          maximum: 31,
+          description: 'Day of month (1-31), or null to clear.',
+        },
+      },
+      required: ['profile', 'day'],
+    },
+    _meta: APP_ONLY_META,
+  },
 ];
 
 server.setRequestHandler(ListResourcesRequestSchema, async () => ({
@@ -1221,6 +1336,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           return toolReply(state, true);
         }
         return await handleLoginProfile(profile);
+      }
+      case 'app_set_reset_day': {
+        const profile = typeof args?.profile === 'string' ? args.profile.trim() : '';
+        if (!profile) {
+          const state = await buildPanelState({
+            errorCode: 'missing_profile',
+            error: 'Profile name is required.',
+          });
+          return toolReply(state, true);
+        }
+        const day = args?.day === null || args?.day === undefined ? null : args.day;
+        return await handleSetResetDay(profile, day);
       }
       default:
         return {
