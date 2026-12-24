@@ -38,6 +38,12 @@
       --seg-3: #f59e0b;
       --seg-4: #ec4899;
 
+      --heat-0: rgba(23, 25, 28, 0.06);
+      --heat-1: #bfdbfe;
+      --heat-2: #60a5fa;
+      --heat-3: #2563eb;
+      --heat-4: #1d4ed8;
+
       --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif);
     }
 
@@ -70,6 +76,12 @@
       --seg-2: #818cf8;
       --seg-3: #fbbf24;
       --seg-4: #f472b6;
+
+      --heat-0: rgba(255, 255, 255, 0.06);
+      --heat-1: #1e3a5f;
+      --heat-2: #1d4ed8;
+      --heat-3: #3b82f6;
+      --heat-4: #93c5fd;
     }
 
     @media (prefers-color-scheme: dark) {
@@ -102,6 +114,12 @@
         --seg-2: #818cf8;
         --seg-3: #fbbf24;
         --seg-4: #f472b6;
+
+        --heat-0: rgba(255, 255, 255, 0.06);
+        --heat-1: #1e3a5f;
+        --heat-2: #1d4ed8;
+        --heat-3: #3b82f6;
+        --heat-4: #93c5fd;
       }
     }
 
@@ -298,6 +316,179 @@
       min-width: 3px;
       transition: width 260ms ease;
     }
+
+    .heatmap-section {
+      padding: 10px 0 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      margin-bottom: 4px;
+    }
+
+    .heatmap-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+
+    .heatmap-title-wrap {
+      min-width: 0;
+    }
+
+    .heatmap-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg-primary);
+    }
+
+    .heatmap-sub {
+      font-size: 11px;
+      color: var(--fg-tertiary);
+      font-variant-numeric: tabular-nums;
+      margin-top: 1px;
+    }
+
+    .heatmap-controls {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .heatmap-select {
+      font-family: inherit;
+      font-size: 11px;
+      padding: 3px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border-main);
+      background: var(--bg-subtle);
+      color: var(--fg-primary);
+      max-width: 116px;
+    }
+
+    .heatmap-select:focus {
+      outline: 2px solid var(--ring);
+      outline-offset: 0;
+    }
+
+    .heatmap-toggle {
+      font-size: 11px;
+      padding: 3px 7px;
+      color: var(--fg-secondary);
+      background: transparent;
+      border-color: var(--border-subtle);
+    }
+
+    .heatmap-months {
+      display: grid;
+      grid-template-columns: 16px repeat(12, minmax(0, 1fr));
+      gap: 3px;
+      margin-bottom: 3px;
+      font-size: 10px;
+      color: var(--fg-tertiary);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+    }
+
+    .heatmap-month-label {
+      white-space: nowrap;
+      overflow: visible;
+    }
+
+    .heatmap-grid-wrap {
+      display: grid;
+      grid-template-columns: 16px minmax(0, 1fr);
+      gap: 3px;
+      align-items: stretch;
+    }
+
+    .heatmap-weekdays {
+      display: grid;
+      grid-template-rows: repeat(7, 1fr);
+      gap: 3px;
+      font-size: 9.5px;
+      color: var(--fg-tertiary);
+      line-height: 1;
+      align-items: center;
+      text-align: center;
+    }
+
+    .heatmap-cols {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 3px;
+    }
+
+    .heatmap-col {
+      display: grid;
+      grid-template-rows: repeat(7, 1fr);
+      gap: 3px;
+    }
+
+    .heat-cell {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      max-height: 18px;
+      border-radius: 3px;
+      background: var(--heat-0);
+      border: 1px solid transparent;
+      padding: 0;
+      cursor: pointer;
+      transition: transform 80ms ease, border-color 80ms ease;
+    }
+
+    .heat-cell.level-1 { background: var(--heat-1); }
+    .heat-cell.level-2 { background: var(--heat-2); }
+    .heat-cell.level-3 { background: var(--heat-3); }
+    .heat-cell.level-4 { background: var(--heat-4); }
+
+    .heat-cell.is-future {
+      opacity: 0.25;
+      cursor: default;
+      pointer-events: none;
+    }
+
+    .heat-cell.is-selected {
+      border-color: var(--fg-primary);
+    }
+
+    .heat-cell:hover:not(.is-future) {
+      border-color: var(--fg-secondary);
+    }
+
+    .heatmap-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 7px;
+      font-size: 11px;
+      color: var(--fg-secondary);
+      font-variant-numeric: tabular-nums;
+      flex-wrap: wrap;
+    }
+
+    .heatmap-legend {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 10px;
+      color: var(--fg-tertiary);
+      margin-left: auto;
+    }
+
+    .legend-swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      background: var(--heat-0);
+      display: inline-block;
+    }
+    .legend-swatch.level-1 { background: var(--heat-1); }
+    .legend-swatch.level-2 { background: var(--heat-2); }
+    .legend-swatch.level-3 { background: var(--heat-3); }
+    .legend-swatch.level-4 { background: var(--heat-4); }
 
     .banner {
       margin: 10px 0 4px;

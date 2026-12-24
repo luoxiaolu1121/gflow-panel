@@ -199,6 +199,53 @@ async function getImageUsageWindows() {
   }
 }
 
+function getLocalTodayIso() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+async function getUsageHeatmap(days = 84) {
+  const sql =
+    "SELECT profile_name, strftime('%Y-%m-%d', started_at, 'localtime') AS day, COUNT(*) AS total, " +
+    "SUM(CASE WHEN lower(command) LIKE '%image%' THEN 1 ELSE 0 END) AS images, " +
+    "SUM(CASE WHEN lower(command) LIKE '%video%' OR lower(mode) IN ('t2v','i2v','r2v','edit','extend') THEN 1 ELSE 0 END) AS videos " +
+    "FROM operations WHERE datetime(started_at) >= datetime('now', '-95 days') AND status = 'succeeded' " +
+    "GROUP BY profile_name, day ORDER BY day ASC;";
+  const rows = await querySqliteJson(sql);
+  const byDay = {};
+  const byProfile = {};
+  for (const row of rows) {
+    if (!row || typeof row.day !== 'string' || !row.day) continue;
+    const total = Number(row.total) || 0;
+    const images = Number(row.images) || 0;
+    const videos = Number(row.videos) || 0;
+    const dayEntry = byDay[row.day] || { total: 0, images: 0, videos: 0 };
+    dayEntry.total += total;
+    dayEntry.images += images;
+    dayEntry.videos += videos;
+    byDay[row.day] = dayEntry;
+
+    if (typeof row.profile_name === 'string' && row.profile_name) {
+      const pMap = byProfile[row.profile_name] || {};
+      const pEntry = pMap[row.day] || { total: 0, images: 0, videos: 0 };
+      pEntry.total += total;
+      pEntry.images += images;
+      pEntry.videos += videos;
+      pMap[row.day] = pEntry;
+      byProfile[row.profile_name] = pMap;
+    }
+  }
+  return {
+    days,
+    today: getLocalTodayIso(),
+    byDay,
+    byProfile,
+  };
+}
+
 async function getActiveTasks() {
   const sql =
     "SELECT task_id, profile_name, task_type, status, updated_at FROM generation_queue WHERE status IN ('processing', 'queued') ORDER BY updated_at DESC;";
@@ -306,10 +353,11 @@ async function buildPanelState(options = {}) {
     refreshing = false,
     refreshingProfile = null,
   } = options;
-  const [authList, imageCounts, imageUsage, activeTasks, pidMap] = await Promise.all([
+  const [authList, imageCounts, imageUsage, usageHeatmap, activeTasks, pidMap] = await Promise.all([
     getAuthProfiles(),
     getRecentImageCounts(),
     getImageUsageWindows(),
+    getUsageHeatmap(84),
     getActiveTasks(),
     getRunningBrowserPidMap(),
   ]);
@@ -409,6 +457,7 @@ async function buildPanelState(options = {}) {
     error,
     errorCode,
     errorMeta,
+    usageHeatmap,
     accounts: sorted,
   };
 }
@@ -1092,7 +1141,7 @@ async function handleSetResetDay(profile, day) {
 const server = new Server(
   {
     name: 'gflow-panel',
-    version: '1.2.0',
+    version: '1.3.0',
   },
   {
     capabilities: {

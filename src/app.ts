@@ -39,6 +39,19 @@ interface AccountItem {
   lockState?: 'busy' | 'locked' | 'auth_error' | 'ok';
 }
 
+interface HeatmapDay {
+  total: number;
+  images: number;
+  videos: number;
+}
+
+interface UsageHeatmap {
+  days: number;
+  today: string;
+  byDay: Record<string, HeatmapDay>;
+  byProfile: Record<string, Record<string, HeatmapDay>>;
+}
+
 interface PanelState {
   activeProfile: string | null;
   totalCredits: number;
@@ -51,6 +64,7 @@ interface PanelState {
   error?: string | null;
   errorCode?: string | null;
   errorMeta?: Record<string, unknown> | null;
+  usageHeatmap?: UsageHeatmap;
   accounts: AccountItem[];
 }
 
@@ -140,6 +154,17 @@ const I18N = {
     invalidResetDay: 'Enter a day between 1 and 31.',
     resetDaySavedNotice: (p: string, d: number) => `Saved monthly reset day for ${p}: day ${d}.`,
     resetDayClearedNotice: (p: string) => `Cleared monthly reset day for ${p}.`,
+    heatmapTitle: 'Usage Heatmap · 12w',
+    heatmapTotal: (total: number, img: number, vid: number) => `${total} runs · ${img} img / ${vid} vid`,
+    heatmapAll: 'All profiles',
+    heatmapHide: 'Hide',
+    heatmapShow: 'Show',
+    heatmapDayDetail: (mmdd: string, total: number, img: number, vid: number) =>
+      total > 0 ? `${mmdd} · ${total} runs (${img} img · ${vid} vid)` : `${mmdd} · No activity`,
+    heatmapLess: 'Less',
+    heatmapMore: 'More',
+    heatmapWeekdays: ['M', '', 'W', '', 'F', '', ''],
+    heatmapMonths: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
     langToggle: '中文',
   },
   zh: {
@@ -227,6 +252,17 @@ const I18N = {
     invalidResetDay: '请输入 1 到 31 之间的整数日期。',
     resetDaySavedNotice: (p: string, d: number) => `已设置 ${p} 的月度重置日：每月 ${d} 日`,
     resetDayClearedNotice: (p: string) => `已清除 ${p} 的月度重置日`,
+    heatmapTitle: '使用热力图 · 近 12 周',
+    heatmapTotal: (total: number, img: number, vid: number) => `共 ${total} 次 · 图 ${img} / 视 ${vid}`,
+    heatmapAll: '全部账号',
+    heatmapHide: '收起',
+    heatmapShow: '展开',
+    heatmapDayDetail: (mmdd: string, total: number, img: number, vid: number) =>
+      total > 0 ? `${mmdd} · 共 ${total} 次（图 ${img} · 视 ${vid}）` : `${mmdd} · 无生成记录`,
+    heatmapLess: '少',
+    heatmapMore: '多',
+    heatmapWeekdays: ['一', '', '三', '', '五', '', ''],
+    heatmapMonths: ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'],
     langToggle: 'EN',
   },
 } as const;
@@ -240,7 +276,7 @@ function detectInitialLang(hostLocale?: string): Lang {
   return candidate.startsWith('zh') ? 'zh' : 'en';
 }
 
-const app = new App({ name: 'gflow-panel', version: '1.2.0' }, {});
+const app = new App({ name: 'gflow-panel', version: '1.3.0' }, {});
 
 let lang: Lang = detectInitialLang();
 let state: PanelState | null = null;
@@ -256,6 +292,9 @@ let expandedToolsProfile: string | null = null;
 let confirmForceUnlockProfile: string | null = null;
 let editingResetDayProfile: string | null = null;
 let editingResetDayValue = '';
+let heatmapProfile = 'all';
+let heatmapCollapsed = false;
+let heatmapSelectedDay: string | null = null;
 let pollTimer: number | null = null;
 let countdownTimer: number | null = null;
 
@@ -714,6 +753,196 @@ async function onSaveResetDay(profile: string, day: number | null) {
   }
 }
 
+function parseIsoLocalDate(iso: string): Date {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return new Date();
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function toLocalIso(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function computeHeatLevel(count: number, maxCount: number): number {
+  if (count <= 0) return 0;
+  if (maxCount <= 10) {
+    if (count === 1) return 1;
+    if (count <= 3) return 2;
+    if (count <= 7) return 3;
+    return 4;
+  }
+  const ratio = count / maxCount;
+  if (ratio <= 0.25) return 1;
+  if (ratio <= 0.5) return 2;
+  if (ratio <= 0.75) return 3;
+  return 4;
+}
+
+function renderHeatmap(root: HTMLElement, s: PanelState) {
+  const hm = s.usageHeatmap;
+  if (!hm) return;
+  const dict = t();
+  const weeks = 12;
+
+  if (heatmapProfile !== 'all' && !s.accounts.some((a) => a.name === heatmapProfile)) {
+    heatmapProfile = 'all';
+  }
+  const activeMap: Record<string, HeatmapDay> =
+    heatmapProfile === 'all' ? (hm.byDay || {}) : ((hm.byProfile && hm.byProfile[heatmapProfile]) || {});
+
+  const todayDate = parseIsoLocalDate(hm.today);
+  const todayIso = toLocalIso(todayDate);
+  // Monday=0 .. Sunday=6
+  const todayDow = (todayDate.getDay() + 6) % 7;
+  const currentWeekMonday = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() - todayDow);
+  const startMonday = new Date(
+    currentWeekMonday.getFullYear(),
+    currentWeekMonday.getMonth(),
+    currentWeekMonday.getDate() - (weeks - 1) * 7,
+  );
+
+  const columns: Array<{ monday: Date; days: Array<{ iso: string; mmdd: string; isFuture: boolean; entry: HeatmapDay }> }> = [];
+  let sumTotal = 0;
+  let sumImages = 0;
+  let sumVideos = 0;
+  let maxCount = 0;
+
+  for (let w = 0; w < weeks; w += 1) {
+    const monday = new Date(startMonday.getFullYear(), startMonday.getMonth(), startMonday.getDate() + w * 7);
+    const days: Array<{ iso: string; mmdd: string; isFuture: boolean; entry: HeatmapDay }> = [];
+    for (let d = 0; d < 7; d += 1) {
+      const cur = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + d);
+      const iso = toLocalIso(cur);
+      const isFuture = cur.getTime() > todayDate.getTime();
+      const entry = activeMap[iso] || { total: 0, images: 0, videos: 0 };
+      if (!isFuture) {
+        sumTotal += entry.total;
+        sumImages += entry.images;
+        sumVideos += entry.videos;
+        if (entry.total > maxCount) maxCount = entry.total;
+      }
+      const mmdd = `${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
+      days.push({ iso, mmdd, isFuture, entry });
+    }
+    columns.push({ monday, days });
+  }
+
+  const selectedIso = heatmapSelectedDay && !heatmapSelectedDay.startsWith('9999') ? heatmapSelectedDay : todayIso;
+  const selectedEntry = activeMap[selectedIso] || { total: 0, images: 0, videos: 0 };
+  const selectedMmdd = selectedIso.slice(5);
+
+  const section = el('div', 'heatmap-section');
+  const head = el('div', 'heatmap-head');
+
+  const titleWrap = el('div', 'heatmap-title-wrap');
+  titleWrap.appendChild(el('div', 'heatmap-title', dict.heatmapTitle));
+  titleWrap.appendChild(el('div', 'heatmap-sub', dict.heatmapTotal(sumTotal, sumImages, sumVideos)));
+  head.appendChild(titleWrap);
+
+  const controls = el('div', 'heatmap-controls');
+  const select = document.createElement('select');
+  select.className = 'heatmap-select';
+  const allOpt = document.createElement('option');
+  allOpt.value = 'all';
+  allOpt.textContent = dict.heatmapAll;
+  select.appendChild(allOpt);
+  for (const acc of s.accounts) {
+    const opt = document.createElement('option');
+    opt.value = acc.name;
+    opt.textContent = acc.name;
+    select.appendChild(opt);
+  }
+  select.value = heatmapProfile;
+  select.addEventListener('change', () => {
+    heatmapProfile = select.value;
+    render();
+  });
+  controls.appendChild(select);
+
+  const toggleBtn = el('button', 'heatmap-toggle', heatmapCollapsed ? dict.heatmapShow : dict.heatmapHide);
+  toggleBtn.addEventListener('click', () => {
+    heatmapCollapsed = !heatmapCollapsed;
+    render();
+  });
+  controls.appendChild(toggleBtn);
+  head.appendChild(controls);
+  section.appendChild(head);
+
+  if (!heatmapCollapsed) {
+    const monthsRow = el('div', 'heatmap-months');
+    monthsRow.appendChild(el('span', ''));
+    let prevMonth = -1;
+    for (let w = 0; w < weeks; w += 1) {
+      const m = columns[w].monday.getMonth();
+      const label = m !== prevMonth ? dict.heatmapMonths[m] : '';
+      prevMonth = m;
+      monthsRow.appendChild(el('span', 'heatmap-month-label', label));
+    }
+    section.appendChild(monthsRow);
+
+    const gridWrap = el('div', 'heatmap-grid-wrap');
+    const weekdaysCol = el('div', 'heatmap-weekdays');
+    for (const wd of dict.heatmapWeekdays) {
+      weekdaysCol.appendChild(el('span', '', wd));
+    }
+    gridWrap.appendChild(weekdaysCol);
+
+    const detailSpan = el('span', '', dict.heatmapDayDetail(selectedMmdd, selectedEntry.total, selectedEntry.images, selectedEntry.videos));
+    const colsWrap = el('div', 'heatmap-cols');
+    const cellNodes: HTMLButtonElement[] = [];
+
+    for (const col of columns) {
+      const colEl = el('div', 'heatmap-col');
+      for (const cell of col.days) {
+        const level = cell.isFuture ? 0 : computeHeatLevel(cell.entry.total, maxCount);
+        const btn = el('button', `heat-cell level-${level}`);
+        btn.type = 'button';
+        if (cell.isFuture) {
+          btn.classList.add('is-future');
+          btn.disabled = true;
+        } else {
+          if (cell.iso === selectedIso) btn.classList.add('is-selected');
+          btn.title = dict.heatmapDayDetail(cell.mmdd, cell.entry.total, cell.entry.images, cell.entry.videos);
+          btn.setAttribute('aria-label', btn.title);
+          btn.addEventListener('mouseenter', () => {
+            detailSpan.textContent = dict.heatmapDayDetail(cell.mmdd, cell.entry.total, cell.entry.images, cell.entry.videos);
+          });
+          btn.addEventListener('click', () => {
+            heatmapSelectedDay = cell.iso;
+            for (const n of cellNodes) n.classList.remove('is-selected');
+            btn.classList.add('is-selected');
+            detailSpan.textContent = dict.heatmapDayDetail(cell.mmdd, cell.entry.total, cell.entry.images, cell.entry.videos);
+          });
+          cellNodes.push(btn);
+        }
+        colEl.appendChild(btn);
+      }
+      colsWrap.appendChild(colEl);
+    }
+    gridWrap.addEventListener('mouseleave', () => {
+      detailSpan.textContent = dict.heatmapDayDetail(selectedMmdd, selectedEntry.total, selectedEntry.images, selectedEntry.videos);
+    });
+    gridWrap.appendChild(colsWrap);
+    section.appendChild(gridWrap);
+
+    const foot = el('div', 'heatmap-foot');
+    foot.appendChild(detailSpan);
+    const legend = el('div', 'heatmap-legend');
+    legend.appendChild(el('span', '', dict.heatmapLess));
+    for (let lv = 0; lv <= 4; lv += 1) {
+      legend.appendChild(el('span', lv === 0 ? 'legend-swatch' : `legend-swatch level-${lv}`));
+    }
+    legend.appendChild(el('span', '', dict.heatmapMore));
+    foot.appendChild(legend);
+    section.appendChild(foot);
+  }
+
+  root.appendChild(section);
+}
+
 function render() {
   const root = document.getElementById('root');
   if (!root) return;
@@ -856,6 +1085,9 @@ function render() {
   } else if (state.accounts.length > 0 && state.hasAnyCredits === false) {
     root.appendChild(el('div', 'banner banner-notice', dict.firstLoadHint));
   }
+
+  // 12-week usage heatmap
+  renderHeatmap(root, state);
 
   // Accounts list
   if (state.accounts.length === 0) {
